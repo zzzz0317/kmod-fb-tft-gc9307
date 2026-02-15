@@ -87,6 +87,29 @@ static irqreturn_t panel_te_handler(int irq, void *data)
 }
 
 /*
+ * gpio_operations_safe() - check if GPIO operations are safe.
+ * @par: FBTFT parameter object.
+ *
+ * Return: true on success, or false on otherwise.
+ */
+static inline bool gpio_operations_safe(struct fbtft_par *par)
+{
+	/* Check if par is valid */
+	if (!par || !par->info)
+		return false;
+
+	/* Check if framebuffer is running */
+	if (par->info->state != FBINFO_STATE_RUNNING)
+		return false;
+
+	/* Check if DC GPIO is valid */
+	if (!par->gpio.dc || IS_ERR(par->gpio.dc))
+		return false;
+
+	return true;
+}
+
+/*
  * init_tearing_effect_line() - init tearing effect line.
  * @par: FBTFT parameter object.
  *
@@ -234,7 +257,12 @@ static int write_vmem(struct fbtft_par *par, size_t offset, size_t len)
 	struct device *dev = par->info->device;
 	int ret;
 
-	if (irq_te) {
+	/* Safety check: ensure device is still operational */
+	if (!gpio_operations_safe(par))
+		return 0;
+
+	// avoid accessing invalid GPIOs during cleanup.
+	if (irq_te > 0) {
 		enable_irq(irq_te);
 		reinit_completion(&panel_te);
 		ret = wait_for_completion_timeout(&panel_te,
@@ -275,6 +303,13 @@ static int write_vmem(struct fbtft_par *par, size_t offset, size_t len)
 static int set_var(struct fbtft_par *par)
 {
 	u8 madctl_par = 0;
+
+	/*
+	 * Check GPIO validity before attempting register writes
+	 * This prevents warnings during device removal/cleanup
+	 */
+	if (!gpio_operations_safe(par))
+		return 0;
 
 	if (par->bgr)
 		madctl_par |= MADCTL_BGR;
@@ -339,6 +374,12 @@ static int set_gamma(struct fbtft_par *par, u32 *curves)
 		0x3F, /* V62[5:0] */
 	};
 
+	/*
+	 * Check GPIO validity before attempting register writes
+	 */
+	if (!gpio_operations_safe(par))
+		return 0;
+
 	for (i = 0; i < par->gamma.num_curves; i++) {
 		c = i * par->gamma.num_values;
 		for (j = 0; j < par->gamma.num_values; j++)
@@ -363,6 +404,12 @@ static int set_gamma(struct fbtft_par *par, u32 *curves)
  */
 static int blank(struct fbtft_par *par, bool on)
 {
+	/*
+	 * Check GPIO validity before attempting register writes
+	 */
+	if (!gpio_operations_safe(par))
+		return 0;
+
 	if (on)
 		write_reg(par, MIPI_DCS_SET_DISPLAY_OFF);
 	else
